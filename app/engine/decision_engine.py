@@ -134,7 +134,11 @@ def execute_event_in_turn(
         if r.get("enabled", True):
             collect_referenced_facts(r["when"], needed_facts)
 
-    history = repo.get_session_history(conn, session_id) if needed_facts else []
+    needs_history = any(
+        f.startswith("f.") or f == "counterparty.mins_since_beneficiary_add"
+        for f in needed_facts
+    )
+    history = repo.get_session_history(conn, session_id) if needs_history else []
     confirmed_fraud = (
         repo.get_confirmed_fraud_payees(conn, session_id)
         if ev_type == "TRANSFER"

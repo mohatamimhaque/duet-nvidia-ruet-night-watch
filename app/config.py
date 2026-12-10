@@ -42,7 +42,7 @@ class Settings:
         )
         self.database_url: str = _sanitize_pg_url(raw_url)
         self.db_pool_min_size: int = int(os.getenv("DB_POOL_MIN_SIZE", "0"))
-        self.db_pool_max_size: int = int(os.getenv("DB_POOL_MAX_SIZE", "8"))
+        self.db_pool_max_size: int = int(os.getenv("DB_POOL_MAX_SIZE", "20"))
         self.log_level: str = os.getenv("LOG_LEVEL", "INFO")
 
 

@@ -78,10 +78,13 @@ def process_event(payload: Any) -> tuple[int, dict[str, Any]]:
     seq = payload["seq"]
 
     # Fast-path: single locked transaction for validation, idempotency, and in-turn execution
-    deadline = time.monotonic() + 7.2  # Stay safely below 8s HTTP timeout
+    start_mono = time.monotonic()
+    base_deadline = start_mono + 6.8  # Base deadline for next_seq + 1
+    hard_deadline = start_mono + 7.4  # Hard cap safely below 8s HTTP timeout
     need_wait = False
     elapsed_s = 0.0
     gap_timeout_s = 1.5
+    next_seq = 0
 
     with transaction() as conn:
         sess = repo.get_session(conn, session_id, for_update=True)
@@ -115,9 +118,20 @@ def process_event(payload: Any) -> tuple[int, dict[str, Any]]:
         need_wait = True
 
     # Ordering & gap-wait loop (only entered when seq > next_seq)
+    poll_attempt = 0
     while need_wait:
-        remaining = max(0.02, min(0.05, gap_timeout_s - elapsed_s))
-        time.sleep(remaining)
+        extra_wait = 0.08 * max(0, seq - next_seq - 1)
+        target_gap_s = gap_timeout_s + extra_wait
+        seq_deadline = min(hard_deadline, base_deadline + extra_wait)
+        now_mono = time.monotonic()
+        time_to_gap = max(0.0, target_gap_s - elapsed_s)
+        time_to_deadline = max(0.0, seq_deadline - now_mono)
+        backoff = min(0.20, 0.05 * (1.25 ** poll_attempt))
+        sleep_s = min(backoff, max(0.05, min(time_to_gap, time_to_deadline)))
+        if time_to_gap <= 0.0 or time_to_deadline <= 0.0:
+            sleep_s = 0.05
+        time.sleep(sleep_s)
+        poll_attempt += 1
 
         with transaction() as conn:
             sess = repo.get_session(conn, session_id, for_update=False)
@@ -138,7 +152,8 @@ def process_event(payload: Any) -> tuple[int, dict[str, Any]]:
             if seq > next_seq:
                 elapsed_s = repo.ensure_gap_wait(conn, session_id, next_seq)
                 extra_wait = 0.08 * max(0, seq - next_seq - 1)
-                if elapsed_s >= gap_timeout_s + extra_wait or time.monotonic() >= deadline:
+                seq_deadline = min(hard_deadline, base_deadline + extra_wait)
+                if elapsed_s >= gap_timeout_s + extra_wait or time.monotonic() >= seq_deadline:
                     should_try_lock = True
 
         if should_try_lock:
@@ -164,7 +179,8 @@ def process_event(payload: Any) -> tuple[int, dict[str, Any]]:
 
                 elapsed_s = repo.ensure_gap_wait(conn, session_id, next_seq)
                 extra_wait = 0.08 * max(0, seq - next_seq - 1)
-                if elapsed_s >= gap_timeout_s + extra_wait or time.monotonic() >= deadline:
+                seq_deadline = min(hard_deadline, base_deadline + extra_wait)
+                if elapsed_s >= gap_timeout_s + extra_wait or time.monotonic() >= seq_deadline:
                     status, body = execute_event_in_turn(conn, sess, payload)
                     repo.store_event(conn, session_id, seq, payload, status, body)
                     repo.advance_next_seq(conn, session_id, seq + 1)
